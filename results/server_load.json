@@ -2,41 +2,41 @@
  {
   "clients": 1,
   "requests": 48,
-  "tokens": 6144,
-  "wall_s": 21.056668902005185,
-  "throughput_tok_s": 291.7840437437338,
-  "ttft_p50_ms": 11.72842999221757,
-  "ttft_p95_ms": 12.699719998636283,
-  "per_request_tok_s": 297.89995833333336
+  "tokens": 6136,
+  "wall_s": 20.94895525299944,
+  "throughput_tok_s": 292.902434794282,
+  "ttft_p50_ms": 11.021582002285868,
+  "ttft_p95_ms": 12.062813999364153,
+  "per_request_tok_s": 298.38508333333334
  },
  {
   "clients": 4,
   "requests": 48,
-  "tokens": 6132,
-  "wall_s": 7.378829904002487,
-  "throughput_tok_s": 831.0260677880417,
-  "ttft_p50_ms": 29.763796002953313,
-  "ttft_p95_ms": 31.1554219952086,
-  "per_request_tok_s": 215.962625
+  "tokens": 6119,
+  "wall_s": 7.431596363006975,
+  "throughput_tok_s": 823.3762574161292,
+  "ttft_p50_ms": 17.678713003988378,
+  "ttft_p95_ms": 26.349744002800435,
+  "per_request_tok_s": 212.13093750000002
  },
  {
   "clients": 8,
   "requests": 48,
-  "tokens": 6123,
-  "wall_s": 5.011236617006944,
-  "throughput_tok_s": 1221.854098690929,
-  "ttft_p50_ms": 43.34975400706753,
-  "ttft_p95_ms": 52.63956000271719,
-  "per_request_tok_s": 160.18925
+  "tokens": 6122,
+  "wall_s": 4.825191607000306,
+  "throughput_tok_s": 1268.7579061354384,
+  "ttft_p50_ms": 32.52503200201318,
+  "ttft_p95_ms": 36.932135990355164,
+  "per_request_tok_s": 164.6886875
  },
  {
   "clients": 16,
   "requests": 48,
-  "tokens": 6117,
-  "wall_s": 2.85226112199598,
-  "throughput_tok_s": 2144.614303657932,
-  "ttft_p50_ms": 53.64148099033628,
-  "ttft_p95_ms": 90.33717399870511,
-  "per_request_tok_s": 144.04358333333334
+  "tokens": 6143,
+  "wall_s": 2.664334236003924,
+  "throughput_tok_s": 2305.6416559858944,
+  "ttft_p50_ms": 48.39260398875922,
+  "ttft_p95_ms": 66.18066900409758,
+  "per_request_tok_s": 151.88820833333332
  }
 ]

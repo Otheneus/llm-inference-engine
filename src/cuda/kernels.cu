@@ -294,9 +294,31 @@ static void gemv_dispatch(const half* X, const DevWeight& W, OutT* Y, int T, voi
 }
 
 // ---------------------------------------------------------------- tensor-core GEMM
-// Y[M][N] = X[M][K] * W[N][K]^T with WMMA 16x16x16 fp16 MMAs, fp32 accum.
-// Block tile BM x BN, K step 32, cp.async double buffering into padded
-// shared memory, per-warp staging for a bounds-checked epilogue.
+// Y[M][N] = X[M][K] * W[N][K]^T (prefill). Block tile BM x BN, K step 32,
+// cp.async double buffering into padded shared memory (conflict-free for
+// ldmatrix), mma.sync m16n8k16 with fp32 (or fp16-within-a-tile) accumulation.
+
+__device__ __forceinline__ void ldmatrix_x4(unsigned* r, const half* p) {
+  unsigned a = (unsigned)__cvta_generic_to_shared(p);
+  asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
+               : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
+               : "r"(a));
+}
+__device__ __forceinline__ void mma16816(float* c, const unsigned* a, unsigned b0, unsigned b1) {
+  asm volatile(
+      "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
+      "{%0,%1,%2,%3};\n"
+      : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+      : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+}
+__device__ __forceinline__ void mma16816_h(unsigned* c, const unsigned* a, unsigned b0, unsigned b1) {
+  asm volatile(
+      "mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%0,%1}, {%2,%3,%4,%5}, {%6,%7}, {%0,%1};\n"
+      : "+r"(c[0]), "+r"(c[1])
+      : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+}
+__device__ __forceinline__ unsigned as_u32(half2 h) { return *reinterpret_cast<unsigned*>(&h); }
+__device__ __forceinline__ half2 as_h2(unsigned u) { return *reinterpret_cast<half2*>(&u); }
 
 __device__ __forceinline__ void cp_async16(void* smem, const void* gmem, bool valid) {
   unsigned s = (unsigned)__cvta_generic_to_shared(smem);
@@ -305,11 +327,15 @@ __device__ __forceinline__ void cp_async16(void* smem, const void* gmem, bool va
 }
 __device__ __forceinline__ void cp_async_commit() { asm volatile("cp.async.commit_group;\n" ::); }
 __device__ __forceinline__ void cp_async_wait1() { asm volatile("cp.async.wait_group 1;\n" ::); }
+template <int N>
+__device__ __forceinline__ void cp_async_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
+constexpr int kStages = 2;
+constexpr int kAccFlush = 1;  // K tiles (of 32) summed in fp16 before flushing to fp32
 
 // WQ: weight format (0 f16 via cp.async; 1 int8 / 2 q4 are fetched to
 // registers one K step ahead and dequantised into shared memory, so no
 // fp16 copy of the weights is ever written to global memory).
-template <int BM, int BN, int WM, int WN, int WQ, typename OutT>
+template <int BM, int BN, int WM, int WN, int WQ, bool ACC16, typename OutT>
 __global__ void __launch_bounds__(WM* WN * 32) gemm_tc(const half* __restrict__ X, DevWeight Wd,
                                                        OutT* __restrict__ Y, int M, int N, int K) {
   constexpr int BK = 32, LDS = BK + 8, NT = WM * WN * 32;
@@ -317,10 +343,13 @@ __global__ void __launch_bounds__(WM* WN * 32) gemm_tc(const half* __restrict__ 
   constexpr int BCH = WQ == 1 ? (BN * 2 + NT - 1) / NT : (BN + NT - 1) / NT;
   constexpr int NB = WQ == 0 ? 0 : BCH;  // register chunks actually used
   const half* W = Wd.f16;
-  constexpr int WTM = BM / WM, WTN = BN / WN, FM = WTM / 16, FN = WTN / 16;
-  __shared__ __align__(128) half As[2][BM * LDS];
-  __shared__ __align__(128) half Bs[2][BN * LDS];
-  __shared__ __align__(128) float stage[WM * WN][256];
+  constexpr int WTM = BM / WM, WTN = BN / WN;
+  // kStages-deep ring of (A, B) tiles in dynamic shared memory
+  extern __shared__ __align__(128) unsigned char tc_smem[];
+  half* As_base = reinterpret_cast<half*>(tc_smem);
+  half* Bs_base = As_base + kStages * BM * LDS;
+  auto As = [&](int buf) { return As_base + buf * BM * LDS; };
+  auto Bs = [&](int buf) { return Bs_base + buf * BN * LDS; };
 
   const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
   const int wm = warp / WN, wn = warp % WN;
@@ -330,13 +359,13 @@ __global__ void __launch_bounds__(WM* WN * 32) gemm_tc(const half* __restrict__ 
     for (int c = tid; c < BM * 4; c += NT) {
       int r = c >> 2, cc = (c & 3) * 8;
       bool ok = m0 + r < M;
-      cp_async16(&As[buf][r * LDS + cc], ok ? X + (size_t)(m0 + r) * K + k0 + cc : X, ok);
+      cp_async16(As(buf) + r * LDS + cc, ok ? X + (size_t)(m0 + r) * K + k0 + cc : X, ok);
     }
     if (WQ == 0)
       for (int c = tid; c < BN * 4; c += NT) {
         int r = c >> 2, cc = (c & 3) * 8;
         bool ok = n0 + r < N;
-        cp_async16(&Bs[buf][r * LDS + cc], ok ? W + (size_t)(n0 + r) * K + k0 + cc : W, ok);
+        cp_async16(Bs(buf) + r * LDS + cc, ok ? W + (size_t)(n0 + r) * K + k0 + cc : W, ok);
       }
   };
   uint4 breg[BCH > 0 ? BCH : 1];
@@ -368,13 +397,13 @@ __global__ void __launch_bounds__(WM* WN * 32) gemm_tc(const half* __restrict__ 
       int c = tid + i * NT;
       if (WQ == 1 && c < BN * 2) {
         const int8_t* q = reinterpret_cast<const int8_t*>(&breg[i]);
-        half* dst = &Bs[buf][(c >> 1) * LDS + (c & 1) * 16];
+        half* dst = Bs(buf) + (c >> 1) * LDS + (c & 1) * 16;
 #pragma unroll
         for (int j = 0; j < 16; j += 2)
           *reinterpret_cast<half2*>(dst + j) = __floats2half2_rn(q[j] * bsc[i], q[j + 1] * bsc[i]);
       } else if (WQ == 2 && c < BN) {
         const uint8_t* q = reinterpret_cast<const uint8_t*>(&breg[i]);
-        half* dst = &Bs[buf][c * LDS];
+        half* dst = Bs(buf) + c * LDS;
 #pragma unroll
         for (int j = 0; j < 16; j += 2) {
           *reinterpret_cast<half2*>(dst + j) =
@@ -386,77 +415,135 @@ __global__ void __launch_bounds__(WM* WN * 32) gemm_tc(const half* __restrict__ 
     }
   };
 
-  wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc[FM][FN];
+  // ---- compute: ldmatrix + mma.sync m16n8k16. With ACC16 the MMAs of one
+  // 32-wide K tile accumulate in fp16 (2x tensor throughput on GeForce
+  // parts) and are flushed into fp32 accumulators after every tile, so an
+  // fp16 partial never sums more than 32 products.
+  constexpr int MT = WTM / 16, NTL = WTN / 8;
+  float c[MT][NTL][4];
 #pragma unroll
-  for (int i = 0; i < FM; ++i)
+  for (int i = 0; i < MT; ++i)
 #pragma unroll
-    for (int j = 0; j < FN; ++j) wmma::fill_fragment(acc[i][j], 0.f);
+    for (int j = 0; j < NTL; ++j)
+#pragma unroll
+      for (int e = 0; e < 4; ++e) c[i][j][e] = 0.f;
 
+  // Pipeline: tiles kt+1 .. kt+kStages-1 are in flight (cp.async) while tile
+  // kt is multiplied; one barrier per K tile. Quantised B tiles are fetched
+  // to registers one tile ahead and dequantised into the next buffer.
   const int KT = K / BK;
-  load(0, 0);
+#pragma unroll
+  for (int st = 0; st < kStages - 1; ++st) {
+    if (st < KT) load(st, st * BK);
+    cp_async_commit();
+  }
   fetch_b(0);
   store_b(0);
-  cp_async_commit();
+  unsigned c16[MT][NTL][2];
   for (int kt = 0; kt < KT; ++kt) {
-    if (kt + 1 < KT) {
-      load((kt + 1) & 1, (kt + 1) * BK);
-      fetch_b((kt + 1) * BK);  // in flight while this step's MMAs run
-    }
-    cp_async_commit();
-    cp_async_wait1();
+    cp_async_wait<kStages - 2>();
     __syncthreads();
-    const half* a = As[kt & 1];
-    const half* b = Bs[kt & 1];
+    {
+      const int nt = kt + kStages - 1;
+      if (nt < KT) load(nt % kStages, nt * BK);
+      cp_async_commit();
+      if (kt + 1 < KT) fetch_b((kt + 1) * BK);  // in flight while this tile's MMAs run
+    }
+    const half* a = As(kt % kStages);
+    const half* b = Bs(kt % kStages);
+    if (ACC16 && kt % kAccFlush == 0) {
+#pragma unroll
+      for (int i = 0; i < MT; ++i)
+#pragma unroll
+        for (int j = 0; j < NTL; ++j) c16[i][j][0] = c16[i][j][1] = 0u;
+    }
 #pragma unroll
     for (int kk = 0; kk < BK; kk += 16) {
-      wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::row_major> fa[FM];
-      wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::col_major> fb[FN];
+      unsigned af[MT][4], bf[NTL][2];
 #pragma unroll
-      for (int i = 0; i < FM; ++i) wmma::load_matrix_sync(fa[i], a + (wm * WTM + i * 16) * LDS + kk, LDS);
+      for (int i = 0; i < MT; ++i)
+        ldmatrix_x4(af[i], a + (wm * WTM + i * 16 + (lane & 15)) * LDS + kk + (lane >> 4) * 8);
 #pragma unroll
-      for (int j = 0; j < FN; ++j) wmma::load_matrix_sync(fb[j], b + (wn * WTN + j * 16) * LDS + kk, LDS);
+      for (int j = 0; j < NTL; j += 2) {
+        unsigned r[4];
+        ldmatrix_x4(r, b + (wn * WTN + j * 8 + (lane & 7) + (lane >> 4) * 8) * LDS + kk + ((lane >> 3) & 1) * 8);
+        bf[j][0] = r[0];
+        bf[j][1] = r[1];
+        bf[j + 1][0] = r[2];
+        bf[j + 1][1] = r[3];
+      }
 #pragma unroll
-      for (int i = 0; i < FM; ++i)
+      for (int i = 0; i < MT; ++i)
 #pragma unroll
-        for (int j = 0; j < FN; ++j) wmma::mma_sync(acc[i][j], fa[i], fb[j], acc[i][j]);
+        for (int j = 0; j < NTL; ++j) {
+          if (ACC16) mma16816_h(c16[i][j], af[i], bf[j][0], bf[j][1]);
+          else mma16816(c[i][j], af[i], bf[j][0], bf[j][1]);
+        }
     }
-    if (kt + 1 < KT) store_b((kt + 1) & 1);  // that buffer was released by the last barrier
-    __syncthreads();
+    if (ACC16 && (kt % kAccFlush == kAccFlush - 1 || kt == KT - 1)) {
+#pragma unroll
+      for (int i = 0; i < MT; ++i)
+#pragma unroll
+        for (int j = 0; j < NTL; ++j) {
+          float2 lo = __half22float2(as_h2(c16[i][j][0])), hi = __half22float2(as_h2(c16[i][j][1]));
+          c[i][j][0] += lo.x;
+          c[i][j][1] += lo.y;
+          c[i][j][2] += hi.x;
+          c[i][j][3] += hi.y;
+        }
+    }
+    if (kt + 1 < KT) store_b((kt + 1) % kStages);  // read next iteration, after its barrier
   }
 
-  float* st = stage[warp];
+  // C fragment: (row g, cols 2q, 2q+1) and (row g + 8, same cols)
+  const int g = lane >> 2, q = lane & 3;
 #pragma unroll
-  for (int i = 0; i < FM; ++i)
+  for (int i = 0; i < MT; ++i)
 #pragma unroll
-    for (int j = 0; j < FN; ++j) {
-      wmma::store_matrix_sync(st, acc[i][j], 16, wmma::mem_row_major);
-      __syncwarp();
-      int gm0 = m0 + wm * WTM + i * 16, gn0 = n0 + wn * WTN + j * 16;
-      for (int e = lane; e < 256; e += 32) {
-        int r = e >> 4, c = e & 15;
-        if (gm0 + r < M && gn0 + c < N) Y[(size_t)(gm0 + r) * N + gn0 + c] = from_float<OutT>(st[e]);
+    for (int j = 0; j < NTL; ++j) {
+      const int col = n0 + wn * WTN + j * 8 + 2 * q;
+#pragma unroll
+      for (int h = 0; h < 2; ++h) {
+        const int row = m0 + wm * WTM + i * 16 + g + h * 8;
+        if (row >= M) continue;
+        if (col < N) Y[(size_t)row * N + col] = from_float<OutT>(c[i][j][2 * h]);
+        if (col + 1 < N) Y[(size_t)row * N + col + 1] = from_float<OutT>(c[i][j][2 * h + 1]);
       }
-      __syncwarp();
     }
 }
 
-template <int WQ, typename OutT>
+template <int WQ, bool ACC16, typename OutT>
 static void gemm_tc_launch_t(const half* X, const DevWeight& W, OutT* Y, int M, cudaStream_t s) {
   int N = W.N, K = W.K;
   if (M > 64) {
     dim3 grid((N + 127) / 128, (M + 127) / 128);
-    gemm_tc<128, 128, 2, 4, WQ, OutT><<<grid, 256, 0, s>>>(X, W, Y, M, N, K);
+    constexpr size_t smem = (size_t)kStages * (128 + 128) * 40 * 2;
+    static bool attr = false;
+    if (!attr) {
+      CUDA_CHECK(cudaFuncSetAttribute(gemm_tc<128, 128, 2, 4, WQ, ACC16, OutT>,
+                                      cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
+      attr = true;
+    }
+    gemm_tc<128, 128, 2, 4, WQ, ACC16, OutT><<<grid, 256, smem, s>>>(X, W, Y, M, N, K);
   } else {
     dim3 grid((N + 63) / 64, (M + 63) / 64);
-    gemm_tc<64, 64, 2, 2, WQ, OutT><<<grid, 128, 0, s>>>(X, W, Y, M, N, K);
+    constexpr size_t smem = (size_t)kStages * (64 + 64) * 40 * 2;
+    gemm_tc<64, 64, 2, 2, WQ, ACC16, OutT><<<grid, 128, smem, s>>>(X, W, Y, M, N, K);
   }
+}
+
+// fp16 accumulation inside each K tile: on by default, LIE_GEMM_ACC32=1 turns it off
+static bool gemm_acc16() {
+  static const bool on = !(getenv("LIE_GEMM_ACC32") && atoi(getenv("LIE_GEMM_ACC32")));
+  return on;
 }
 
 template <typename OutT>
 static void gemm_tc_launch(const half* X, const DevWeight& W, OutT* Y, int M, cudaStream_t s) {
-  if (W.type == 0) gemm_tc_launch_t<0>(X, W, Y, M, s);
-  else if (W.type == 1) gemm_tc_launch_t<1>(X, W, Y, M, s);
-  else gemm_tc_launch_t<2>(X, W, Y, M, s);
+  const bool h = gemm_acc16();
+  if (W.type == 0) h ? gemm_tc_launch_t<0, true>(X, W, Y, M, s) : gemm_tc_launch_t<0, false>(X, W, Y, M, s);
+  else if (W.type == 1) h ? gemm_tc_launch_t<1, true>(X, W, Y, M, s) : gemm_tc_launch_t<1, false>(X, W, Y, M, s);
+  else h ? gemm_tc_launch_t<2, true>(X, W, Y, M, s) : gemm_tc_launch_t<2, false>(X, W, Y, M, s);
 }
 
 __global__ void dequant_int8_kernel(const int8_t* q, const float* s, half* out, int N, int K) {
@@ -502,16 +589,6 @@ void dequant_to_f16(const DevWeight& W, half* out, cudaStream_t s) {
 
 constexpr int kSkWarps = 4, kSkStep = 64;
 
-__device__ __forceinline__ void mma16816(float* c, const unsigned* a, unsigned b0, unsigned b1) {
-  asm volatile(
-      "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
-      "{%0,%1,%2,%3};\n"
-      : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
-      : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
-}
-
-__device__ __forceinline__ unsigned as_u32(half2 h) { return *reinterpret_cast<unsigned*>(&h); }
-__device__ __forceinline__ half2 as_h2(unsigned u) { return *reinterpret_cast<half2*>(&u); }
 
 // raw weight bytes of one row for one 64-chunk, per lane
 template <int WQ>
@@ -903,79 +980,84 @@ void attention(const half* q, int q_stride, const half* kc, const half* vc, cons
 }
 
 // ---------------------------------------------------------------- tensor-core attention (prefill)
-// FlashAttention-2 style for long query runs: block = (64 query rows of one
-// sequence, one head), 4 warps x 16 rows. Per 64-key tile: S = Q K^T and
-// O += P V on WMMA tensor cores, online softmax in between on fp32 values in
-// shared memory (two lanes per row). Scores never touch global memory.
+// FlashAttention-2 for long query runs: block = (64 query rows of one
+// sequence, one head), 4 warps x 16 rows; K/V stream through shared memory
+// in 64-key tiles. Everything else lives in registers in mma.sync layouts:
+//   S = Q K^T  : Q fragments loaded once (ldmatrix), K via ldmatrix
+//   softmax    : each lane holds 2 rows x 16 keys of S; row max/sum need only
+//                shuffles inside its quad; sums stay lane-local until the end
+//   O += P V   : the S accumulator layout *is* the A-operand layout, so P is
+//                just repacked to fp16 pairs; V via ldmatrix.trans
+// No score, probability or partial output ever goes to shared memory.
 
 constexpr int kFaRows = 64, kFaKeys = 64;
 
 template <int HD>
-struct FaSmem {
-  static constexpr int LDK = HD + 8;        // halves, K/V/Q rows
-  static constexpr int LDS = kFaKeys + 4;   // floats, S rows
-  static constexpr int LDP = kFaKeys + 8;   // halves, P rows
-  static constexpr int LDO = HD + 4;        // floats, O / PV rows
-  static constexpr int SW = 16 * (LDS > LDO ? LDS : LDO);  // per-warp S or PV scratch (floats)
-  static constexpr size_t bytes = (size_t)kFaRows * LDK * 2       // Q
-                                  + 2 * (size_t)kFaKeys * LDK * 2  // K, V
-                                  + 4 * (size_t)SW * 4             // S / PV scratch
-                                  + 4 * (size_t)16 * LDP * 2       // P
-                                  + 4 * (size_t)16 * LDO * 4       // O
-                                  + 4 * 16 * 3 * 4;                // m, l, corr
-};
+constexpr size_t fa_smem_bytes() {
+  return (size_t)(kFaRows + 2 * kFaKeys) * (HD + 8) * 2;  // Q, K, V tiles (padded rows)
+}
+
+__device__ __forceinline__ void ldmatrix_x4_trans(unsigned* r, const half* p) {
+  unsigned a = (unsigned)__cvta_generic_to_shared(p);
+  asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0,%1,%2,%3}, [%4];\n"
+               : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
+               : "r"(a));
+}
 
 template <int HD>
 __global__ void __launch_bounds__(128) attn_tc_kernel(const half* __restrict__ q, int q_stride,
                                                       const half* __restrict__ kc, const half* __restrict__ vc,
                                                       const AttnTile* __restrict__ tiles, half* __restrict__ out,
                                                       int n_heads, int n_kv, int max_ctx, float scale_log2) {
-  using SM = FaSmem<HD>;
+  constexpr int LD = HD + 8;            // padded row (halves): conflict-free ldmatrix
+  constexpr int KS = HD / 16;           // k-steps of S = Q K^T
+  constexpr int ON = HD / 8;            // n-tiles of O
+  constexpr int SN = kFaKeys / 8;       // n-tiles of S (8 keys each)
   extern __shared__ __align__(128) unsigned char fa_smem[];
   half* Qs = reinterpret_cast<half*>(fa_smem);
-  half* Ks = Qs + kFaRows * SM::LDK;
-  half* Vs = Ks + kFaKeys * SM::LDK;
-  float* Sw = reinterpret_cast<float*>(Vs + kFaKeys * SM::LDK);
-  half* Pw = reinterpret_cast<half*>(Sw + 4 * SM::SW);
-  float* Ow = reinterpret_cast<float*>(Pw + 4 * 16 * SM::LDP);
-  float* stat = Ow + 4 * 16 * SM::LDO;
+  half* Ks = Qs + kFaRows * LD;
+  half* Vs = Ks + kFaKeys * LD;
 
   const AttnTile tile = tiles[blockIdx.x];
   const int h = blockIdx.y, kvh = h / (n_heads / n_kv);
   const int KVD = n_kv * HD;
   const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
-  float* S = Sw + warp * SM::SW;
-  half* P = Pw + warp * 16 * SM::LDP;
-  float* O = Ow + warp * 16 * SM::LDO;
-  float* m = stat + warp * 48;
-  float* l = m + 16;
-  float* corr = l + 16;
+  const int g = lane >> 2, qd = lane & 3;
 
-  // Q tile (pre-scaled so softmax can use exp2), zero rows past the tile
-  for (int i = tid; i < kFaRows * HD / 2; i += 128) {
-    int r = i / (HD / 2), d = (i % (HD / 2)) * 2;
-    half2 v = __float2half2_rn(0.f);
+  // Q tile, pre-scaled by log2(e)/sqrt(d) so the softmax can use exp2
+  for (int i = tid; i < kFaRows * HD / 8; i += 128) {
+    int r = i / (HD / 8), d = (i % (HD / 8)) * 8;
+    uint4 v = make_uint4(0, 0, 0, 0);
     if (r < tile.n) {
-      float2 f = __half22float2(*reinterpret_cast<const half2*>(q + (size_t)(tile.row0 + r) * q_stride + h * HD + d));
-      v = __floats2half2_rn(f.x * scale_log2, f.y * scale_log2);
+      uint4 raw = *reinterpret_cast<const uint4*>(q + (size_t)(tile.row0 + r) * q_stride + h * HD + d);
+      half2* hp = reinterpret_cast<half2*>(&raw);
+      const half2 sc = __float2half2_rn(scale_log2);
+#pragma unroll
+      for (int k = 0; k < 4; ++k) hp[k] = __hmul2(hp[k], sc);
+      v = raw;
     }
-    *reinterpret_cast<half2*>(&Qs[r * SM::LDK + d]) = v;
+    *reinterpret_cast<uint4*>(&Qs[r * LD + d]) = v;
   }
-  for (int i = lane; i < 16 * HD; i += 32) O[(i / HD) * SM::LDO + i % HD] = 0.f;
-  if (lane < 16) {
-    m[lane] = -INFINITY;
-    l[lane] = 0.f;
-  }
+  __syncthreads();
+  unsigned qf[KS][4];
+#pragma unroll
+  for (int k = 0; k < KS; ++k) ldmatrix_x4(qf[k], Qs + (warp * 16 + (lane & 15)) * LD + k * 16 + (lane >> 4) * 8);
 
-  const int row = lane >> 1, part = lane & 1;  // two lanes per query row
-  const int qpos = tile.pos0 + warp * 16 + row;
-  const bool row_ok = warp * 16 + row < tile.n;
+  float o[ON][4];
+#pragma unroll
+  for (int j = 0; j < ON; ++j) o[j][0] = o[j][1] = o[j][2] = o[j][3] = 0.f;
+  float m[2] = {-INFINITY, -INFINITY}, l[2] = {0.f, 0.f};  // rows g and g + 8
+
+  const int r0 = warp * 16 + g;
+  const int qpos[2] = {tile.pos0 + r0, tile.pos0 + r0 + 8};
+  const bool rok[2] = {r0 < tile.n, r0 + 8 < tile.n};
   const int kv_len = tile.pos0 + tile.n;
+  const int warp_last = tile.pos0 + min(warp * 16 + 15, tile.n - 1);  // last visible key for this warp
   const half* kbase = kc + (size_t)tile.slot * max_ctx * KVD + kvh * HD;
   const half* vbase = vc + (size_t)tile.slot * max_ctx * KVD + kvh * HD;
 
   for (int j0 = 0; j0 < kv_len; j0 += kFaKeys) {
-    __syncthreads();
+    __syncthreads();  // previous K/V tile fully consumed
     for (int i = tid; i < kFaKeys * HD / 8; i += 128) {
       int r = i / (HD / 8), d = (i % (HD / 8)) * 8;
       uint4 kv = make_uint4(0, 0, 0, 0), vv = kv;
@@ -983,122 +1065,116 @@ __global__ void __launch_bounds__(128) attn_tc_kernel(const half* __restrict__ q
         kv = *reinterpret_cast<const uint4*>(kbase + (size_t)(j0 + r) * KVD + d);
         vv = *reinterpret_cast<const uint4*>(vbase + (size_t)(j0 + r) * KVD + d);
       }
-      *reinterpret_cast<uint4*>(&Ks[r * SM::LDK + d]) = kv;
-      *reinterpret_cast<uint4*>(&Vs[r * SM::LDK + d]) = vv;
+      *reinterpret_cast<uint4*>(&Ks[r * LD + d]) = kv;
+      *reinterpret_cast<uint4*>(&Vs[r * LD + d]) = vv;
     }
     __syncthreads();
-    // whole warp masked for this tile (all its keys are in the future)?
-    if (tile.pos0 + warp * 16 + 15 < j0 && j0 > 0) continue;
+    if (j0 > warp_last) continue;  // causal: whole tile is in this warp's future
 
-    // S = Q_w K^T : 16 x 64
-    {
-      wmma::fragment<wmma::accumulator, 16, 16, 16, float> sf[kFaKeys / 16];
+    // S = Q K^T  (16 x 64 per warp)
+    float s[SN][4];
 #pragma unroll
-      for (int c = 0; c < kFaKeys / 16; ++c) wmma::fill_fragment(sf[c], 0.f);
+    for (int n = 0; n < SN; ++n) s[n][0] = s[n][1] = s[n][2] = s[n][3] = 0.f;
 #pragma unroll
-      for (int k = 0; k < HD; k += 16) {
-        wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::row_major> qa;
-        wmma::load_matrix_sync(qa, Qs + warp * 16 * SM::LDK + k, SM::LDK);
+    for (int k = 0; k < KS; ++k)
 #pragma unroll
-        for (int c = 0; c < kFaKeys / 16; ++c) {
-          wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::col_major> kb;
-          wmma::load_matrix_sync(kb, Ks + c * 16 * SM::LDK + k, SM::LDK);
-          wmma::mma_sync(sf[c], qa, kb, sf[c]);
-        }
+      for (int n = 0; n < SN; n += 2) {
+        unsigned b[4];
+        ldmatrix_x4(b, Ks + (n * 8 + (lane & 7) + (lane >> 4) * 8) * LD + k * 16 + ((lane >> 3) & 1) * 8);
+        mma16816(s[n], qf[k], b[0], b[1]);
+        mma16816(s[n + 1], qf[k], b[2], b[3]);
       }
-#pragma unroll
-      for (int c = 0; c < kFaKeys / 16; ++c)
-        wmma::store_matrix_sync(S + c * 16, sf[c], SM::LDS, wmma::mem_row_major);
-    }
-    __syncwarp();
 
-    // online softmax on this row half (32 keys per lane)
-    {
-      float* srow = S + row * SM::LDS + part * 32;
-      float mx = -INFINITY;
-#pragma unroll 8
-      for (int c = 0; c < 32; ++c) {
-        int j = j0 + part * 32 + c;
-        float v = (row_ok && j <= qpos && j < kv_len) ? srow[c] : -INFINITY;
-        srow[c] = v;
-        mx = fmaxf(mx, v);
+    // mask + online softmax; element e: row g + (e >> 1) * 8, key j0 + n*8 + 2*qd + (e & 1)
+    float mx[2] = {-INFINITY, -INFINITY};
+#pragma unroll
+    for (int n = 0; n < SN; ++n)
+#pragma unroll
+      for (int e = 0; e < 4; ++e) {
+        const int key = j0 + n * 8 + 2 * qd + (e & 1), r = e >> 1;
+        if (!rok[r] || key > qpos[r] || key >= kv_len) s[n][e] = -INFINITY;
+        mx[r] = fmaxf(mx[r], s[n][e]);
       }
-      mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, 1));
-      float mold = m[row];
-      float mnew = fmaxf(mold, mx);
-      float sum = 0.f;
-      half* prow = P + row * SM::LDP + part * 32;
-#pragma unroll 8
-      for (int c = 0; c < 32; ++c) {
-        float p = mnew == -INFINITY ? 0.f : exp2f(srow[c] - mnew);
-        sum += p;
-        prow[c] = __float2half(p);
-      }
-      sum += __shfl_xor_sync(0xffffffff, sum, 1);
-      float cr = mnew == -INFINITY ? 1.f : exp2f(mold - mnew);
-      __syncwarp();
-      if (part == 0) {
-        l[row] = l[row] * cr + sum;
-        m[row] = mnew;
-        corr[row] = cr;
-      }
+    float corr[2];
+#pragma unroll
+    for (int r = 0; r < 2; ++r) {
+      mx[r] = fmaxf(mx[r], __shfl_xor_sync(0xffffffff, mx[r], 1));
+      mx[r] = fmaxf(mx[r], __shfl_xor_sync(0xffffffff, mx[r], 2));
+      const float mnew = fmaxf(m[r], mx[r]);
+      corr[r] = mnew == -INFINITY ? 1.f : exp2f(m[r] - mnew);
+      m[r] = mnew;
+      l[r] *= corr[r];
     }
-    __syncwarp();
+#pragma unroll
+    for (int n = 0; n < SN; ++n)
+#pragma unroll
+      for (int e = 0; e < 4; ++e) {
+        const int r = e >> 1;
+        const float p = m[r] == -INFINITY ? 0.f : exp2f(s[n][e] - m[r]);
+        s[n][e] = p;
+        l[r] += p;  // lane-local partial; reduced over the quad at the end
+      }
+#pragma unroll
+    for (int j = 0; j < ON; ++j) {
+      o[j][0] *= corr[0];
+      o[j][1] *= corr[0];
+      o[j][2] *= corr[1];
+      o[j][3] *= corr[1];
+    }
 
-    // PV = P V : 16 x HD, then O = O * corr + PV
-    {
-      wmma::fragment<wmma::accumulator, 16, 16, 16, float> of[HD / 16];
+    // O += P V : P's accumulator layout is the A layout of the next MMA
 #pragma unroll
-      for (int c = 0; c < HD / 16; ++c) wmma::fill_fragment(of[c], 0.f);
+    for (int kk = 0; kk < kFaKeys / 16; ++kk) {
+      unsigned a[4] = {as_u32(__floats2half2_rn(s[2 * kk][0], s[2 * kk][1])),
+                       as_u32(__floats2half2_rn(s[2 * kk][2], s[2 * kk][3])),
+                       as_u32(__floats2half2_rn(s[2 * kk + 1][0], s[2 * kk + 1][1])),
+                       as_u32(__floats2half2_rn(s[2 * kk + 1][2], s[2 * kk + 1][3]))};
 #pragma unroll
-      for (int k = 0; k < kFaKeys; k += 16) {
-        wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::row_major> pa;
-        wmma::load_matrix_sync(pa, P + k, SM::LDP);
-#pragma unroll
-        for (int c = 0; c < HD / 16; ++c) {
-          wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::row_major> vb;
-          wmma::load_matrix_sync(vb, Vs + k * SM::LDK + c * 16, SM::LDK);
-          wmma::mma_sync(of[c], pa, vb, of[c]);
-        }
+      for (int j = 0; j < ON; j += 2) {
+        unsigned b[4];
+        ldmatrix_x4_trans(b, Vs + (kk * 16 + (lane & 7) + ((lane >> 3) & 1) * 8) * LD + j * 8 + (lane >> 4) * 8);
+        mma16816(o[j], a, b[0], b[1]);
+        mma16816(o[j + 1], a, b[2], b[3]);
       }
-#pragma unroll
-      for (int c = 0; c < HD / 16; ++c) wmma::store_matrix_sync(S + c * 16, of[c], SM::LDO, wmma::mem_row_major);
     }
-    __syncwarp();
-    {
-      float cr = corr[row];
-      float* orow = O + row * SM::LDO + part * (HD / 2);
-      const float* pv = S + row * SM::LDO + part * (HD / 2);
-#pragma unroll 8
-      for (int d = 0; d < HD / 2; ++d) orow[d] = orow[d] * cr + pv[d];
-    }
-    __syncwarp();
   }
 
-  if (row_ok) {
-    float inv = 1.f / l[row];
-    const float* orow = O + row * SM::LDO + part * (HD / 2);
-    half* dst = out + (size_t)(tile.row0 + warp * 16 + row) * n_heads * HD + h * HD + part * (HD / 2);
-    for (int d = 0; d < HD / 2; d += 2)
-      *reinterpret_cast<half2*>(dst + d) = __floats2half2_rn(orow[d] * inv, orow[d + 1] * inv);
+#pragma unroll
+  for (int r = 0; r < 2; ++r) {
+    l[r] += __shfl_xor_sync(0xffffffff, l[r], 1);
+    l[r] += __shfl_xor_sync(0xffffffff, l[r], 2);
   }
+#pragma unroll
+  for (int r = 0; r < 2; ++r) {
+    if (!rok[r]) continue;
+    const float inv = 1.f / l[r];
+    half* dst = out + (size_t)(tile.row0 + r0 + r * 8) * n_heads * HD + h * HD + 2 * qd;
+#pragma unroll
+    for (int j = 0; j < ON; ++j)
+      *reinterpret_cast<half2*>(dst + j * 8) = __floats2half2_rn(o[j][2 * r] * inv, o[j][2 * r + 1] * inv);
+  }
+}
+
+template <int HD>
+static void attention_tc_t(const half* q, int q_stride, const half* kc, const half* vc, const AttnTile* tiles,
+                           int n_tiles, half* out, int n_heads, int n_kv, int max_ctx, cudaStream_t s) {
+  constexpr size_t smem = fa_smem_bytes<HD>();
+  static bool attr = false;
+  if (!attr) {
+    CUDA_CHECK(cudaFuncSetAttribute(attn_tc_kernel<HD>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
+    attr = true;
+  }
+  dim3 grid(n_tiles, n_heads);
+  float scale_log2 = 1.4426950408889634f / sqrtf((float)HD);
+  attn_tc_kernel<HD><<<grid, 128, smem, s>>>(q, q_stride, kc, vc, tiles, out, n_heads, n_kv, max_ctx, scale_log2);
 }
 
 void attention_tc(const half* q, int q_stride, const half* kc, const half* vc, const AttnTile* tiles, int n_tiles,
                   half* out, int n_heads, int n_kv, int hd, int max_ctx, cudaStream_t s) {
   if (n_tiles == 0) return;
-  dim3 grid(n_tiles, n_heads);
-  float scale_log2 = 1.4426950408889634f / sqrtf((float)hd);
-  if (hd == 64) {
-    static bool attr = false;
-    if (!attr) {
-      CUDA_CHECK(cudaFuncSetAttribute(attn_tc_kernel<64>, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                      (int)FaSmem<64>::bytes));
-      attr = true;
-    }
-    attn_tc_kernel<64><<<grid, 128, FaSmem<64>::bytes, s>>>(q, q_stride, kc, vc, tiles, out, n_heads, n_kv, max_ctx,
-                                                            scale_log2);
-  } else {
+  if (hd == 64) attention_tc_t<64>(q, q_stride, kc, vc, tiles, n_tiles, out, n_heads, n_kv, max_ctx, s);
+  else if (hd == 128) attention_tc_t<128>(q, q_stride, kc, vc, tiles, n_tiles, out, n_heads, n_kv, max_ctx, s);
+  else {
     fprintf(stderr, "attention_tc: head_dim %d not supported\n", hd);
     abort();
   }

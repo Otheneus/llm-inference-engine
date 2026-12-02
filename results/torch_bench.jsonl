@@ -1,8 +1,8 @@
-{"engine": "torch-eager-fp16", "prompt": 128, "batch": 1, "gen": 128, "ttft_ms": 28.314324998063967, "prefill_tok_s": 4520.679903502986, "decode_tok_s": 34.63802567030848, "peak_alloc_mb": 2228.1472}
-{"engine": "torch-eager-fp16", "prompt": 128, "batch": 4, "gen": 128, "ttft_ms": null, "prefill_tok_s": 10765.921737323753, "decode_tok_s": 138.80917727469162, "peak_alloc_mb": 2281.229824}
-{"engine": "torch-eager-fp16", "prompt": 128, "batch": 8, "gen": 128, "ttft_ms": null, "prefill_tok_s": 10645.468101859253, "decode_tok_s": 295.8656031284649, "peak_alloc_mb": 2350.171648}
-{"engine": "torch-eager-fp16", "prompt": 128, "batch": 16, "gen": 128, "ttft_ms": null, "prefill_tok_s": 10487.230749229426, "decode_tok_s": 540.7305246564368, "peak_alloc_mb": 2490.684928}
-{"engine": "torch-eager-fp16", "prompt": 512, "batch": 1, "gen": 128, "ttft_ms": 47.97015500662383, "prefill_tok_s": 10673.303013703038, "decode_tok_s": 38.79310742883068, "peak_alloc_mb": 2351.212032}
-{"engine": "torch-eager-fp16", "prompt": 512, "batch": 4, "gen": 128, "ttft_ms": null, "prefill_tok_s": 10216.90667444162, "decode_tok_s": 149.64368549562226, "peak_alloc_mb": 2458.975744}
-{"engine": "torch-eager-fp16", "prompt": 512, "batch": 8, "gen": 128, "ttft_ms": null, "prefill_tok_s": 9631.897088353517, "decode_tok_s": 293.87329853606803, "peak_alloc_mb": 2699.871744}
-{"engine": "torch-eager-fp16", "prompt": 512, "batch": 16, "gen": 128, "ttft_ms": null, "prefill_tok_s": 9094.960694372276, "decode_tok_s": 580.085523379277, "peak_alloc_mb": 3188.028928}
+{"engine": "torch-eager-fp16", "prompt": 128, "batch": 1, "gen": 128, "ttft_ms": 29.13643499778118, "prefill_tok_s": 4393.124965691498, "decode_tok_s": 38.50766869308842, "peak_alloc_mb": 2228.1472}
+{"engine": "torch-eager-fp16", "prompt": 128, "batch": 4, "gen": 128, "ttft_ms": null, "prefill_tok_s": 10760.707628881328, "decode_tok_s": 150.24523743668317, "peak_alloc_mb": 2281.229824}
+{"engine": "torch-eager-fp16", "prompt": 128, "batch": 8, "gen": 128, "ttft_ms": null, "prefill_tok_s": 10784.516718891655, "decode_tok_s": 299.3390725989419, "peak_alloc_mb": 2350.171648}
+{"engine": "torch-eager-fp16", "prompt": 128, "batch": 16, "gen": 128, "ttft_ms": null, "prefill_tok_s": 10364.255084412267, "decode_tok_s": 603.873572091798, "peak_alloc_mb": 2490.684928}
+{"engine": "torch-eager-fp16", "prompt": 512, "batch": 1, "gen": 128, "ttft_ms": 47.916925002937205, "prefill_tok_s": 10685.159783700969, "decode_tok_s": 38.344079703448664, "peak_alloc_mb": 2351.212032}
+{"engine": "torch-eager-fp16", "prompt": 512, "batch": 4, "gen": 128, "ttft_ms": null, "prefill_tok_s": 10357.623712026478, "decode_tok_s": 117.97073346053894, "peak_alloc_mb": 2458.975744}
+{"engine": "torch-eager-fp16", "prompt": 512, "batch": 8, "gen": 128, "ttft_ms": null, "prefill_tok_s": 9591.810280038435, "decode_tok_s": 293.48716992280384, "peak_alloc_mb": 2699.871744}
+{"engine": "torch-eager-fp16", "prompt": 512, "batch": 16, "gen": 128, "ttft_ms": null, "prefill_tok_s": 9134.604934752173, "decode_tok_s": 565.4247706806615, "peak_alloc_mb": 3188.028928}

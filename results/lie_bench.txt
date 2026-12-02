@@ -1,30 +1,30 @@
 
 == f16: weights 2200 MB, KV cache 234 MB, workspace 35 MB, GPU memory used by engine 2479 MB
-prompt  128  batch 1 | TTFT   17.17 ms (prefill   7455 tok/s) | decode   141.1 tok/s total,  141.1 tok/s per seq
-prompt  128  batch 4 | TTFT   17.75 ms (prefill   7213 tok/s) | decode   513.5 tok/s total,  128.4 tok/s per seq
-prompt  128  batch 8 | TTFT   17.72 ms (prefill   7223 tok/s) | decode   950.2 tok/s total,  118.8 tok/s per seq
-prompt  128  batch 16 | TTFT   18.31 ms (prefill   6993 tok/s) | decode  1604.6 tok/s total,  100.3 tok/s per seq
-prompt  512  batch 1 | TTFT   56.76 ms (prefill   9020 tok/s) | decode   137.7 tok/s total,  137.7 tok/s per seq
-prompt  512  batch 4 | TTFT   56.18 ms (prefill   9113 tok/s) | decode   486.2 tok/s total,  121.6 tok/s per seq
-prompt  512  batch 8 | TTFT   56.22 ms (prefill   9106 tok/s) | decode   871.9 tok/s total,  109.0 tok/s per seq
-prompt  512  batch 16 | TTFT   57.36 ms (prefill   8926 tok/s) | decode  1434.8 tok/s total,   89.7 tok/s per seq
+prompt  128  batch 1 | TTFT   13.30 ms (prefill   9624 tok/s) | decode   140.0 tok/s total,  140.0 tok/s per seq
+prompt  128  batch 4 | TTFT   13.82 ms (prefill   9264 tok/s) | decode   516.5 tok/s total,  129.1 tok/s per seq
+prompt  128  batch 8 | TTFT   13.89 ms (prefill   9217 tok/s) | decode   936.0 tok/s total,  117.0 tok/s per seq
+prompt  128  batch 16 | TTFT   14.46 ms (prefill   8853 tok/s) | decode  1607.9 tok/s total,  100.5 tok/s per seq
+prompt  512  batch 1 | TTFT   42.23 ms (prefill  12125 tok/s) | decode   138.5 tok/s total,  138.5 tok/s per seq
+prompt  512  batch 4 | TTFT   42.46 ms (prefill  12059 tok/s) | decode   488.1 tok/s total,  122.0 tok/s per seq
+prompt  512  batch 8 | TTFT   41.91 ms (prefill  12217 tok/s) | decode   872.5 tok/s total,  109.1 tok/s per seq
+prompt  512  batch 16 | TTFT   43.34 ms (prefill  11814 tok/s) | decode  1412.3 tok/s total,   88.3 tok/s per seq
 
 == int8: weights 1168 MB, KV cache 234 MB, workspace 35 MB, GPU memory used by engine 1493 MB
-prompt  128  batch 1 | TTFT   17.55 ms (prefill   7294 tok/s) | decode   245.4 tok/s total,  245.4 tok/s per seq
-prompt  128  batch 4 | TTFT   17.77 ms (prefill   7204 tok/s) | decode   846.3 tok/s total,  211.6 tok/s per seq
-prompt  128  batch 8 | TTFT   17.81 ms (prefill   7187 tok/s) | decode  1456.9 tok/s total,  182.1 tok/s per seq
-prompt  128  batch 16 | TTFT   17.95 ms (prefill   7131 tok/s) | decode  2316.1 tok/s total,  144.8 tok/s per seq
-prompt  512  batch 1 | TTFT   55.30 ms (prefill   9258 tok/s) | decode   235.2 tok/s total,  235.2 tok/s per seq
-prompt  512  batch 4 | TTFT   55.65 ms (prefill   9201 tok/s) | decode   762.6 tok/s total,  190.6 tok/s per seq
-prompt  512  batch 8 | TTFT   55.90 ms (prefill   9159 tok/s) | decode  1273.1 tok/s total,  159.1 tok/s per seq
-prompt  512  batch 16 | TTFT   56.18 ms (prefill   9114 tok/s) | decode  1953.6 tok/s total,  122.1 tok/s per seq
+prompt  128  batch 1 | TTFT   13.16 ms (prefill   9729 tok/s) | decode   244.9 tok/s total,  244.9 tok/s per seq
+prompt  128  batch 4 | TTFT   13.47 ms (prefill   9501 tok/s) | decode   845.9 tok/s total,  211.5 tok/s per seq
+prompt  128  batch 8 | TTFT   13.41 ms (prefill   9542 tok/s) | decode  1482.8 tok/s total,  185.4 tok/s per seq
+prompt  128  batch 16 | TTFT   13.66 ms (prefill   9372 tok/s) | decode  2375.8 tok/s total,  148.5 tok/s per seq
+prompt  512  batch 1 | TTFT   39.56 ms (prefill  12942 tok/s) | decode   236.7 tok/s total,  236.7 tok/s per seq
+prompt  512  batch 4 | TTFT   40.52 ms (prefill  12636 tok/s) | decode   777.7 tok/s total,  194.4 tok/s per seq
+prompt  512  batch 8 | TTFT   39.72 ms (prefill  12890 tok/s) | decode  1313.5 tok/s total,  164.2 tok/s per seq
+prompt  512  batch 16 | TTFT   40.49 ms (prefill  12646 tok/s) | decode  1970.7 tok/s total,  123.2 tok/s per seq
 
 == q4: weights 742 MB, KV cache 234 MB, workspace 35 MB, GPU memory used by engine 1097 MB
-prompt  128  batch 1 | TTFT   18.15 ms (prefill   7051 tok/s) | decode   346.1 tok/s total,  346.1 tok/s per seq
-prompt  128  batch 4 | TTFT   19.66 ms (prefill   6511 tok/s) | decode  1059.7 tok/s total,  264.9 tok/s per seq
-prompt  128  batch 8 | TTFT   19.77 ms (prefill   6474 tok/s) | decode  1641.3 tok/s total,  205.2 tok/s per seq
-prompt  128  batch 16 | TTFT   20.33 ms (prefill   6296 tok/s) | decode  2678.7 tok/s total,  167.4 tok/s per seq
-prompt  512  batch 1 | TTFT   52.06 ms (prefill   9835 tok/s) | decode   328.4 tok/s total,  328.4 tok/s per seq
-prompt  512  batch 4 | TTFT   53.17 ms (prefill   9629 tok/s) | decode   978.7 tok/s total,  244.7 tok/s per seq
-prompt  512  batch 8 | TTFT   54.24 ms (prefill   9440 tok/s) | decode  1439.6 tok/s total,  179.9 tok/s per seq
-prompt  512  batch 16 | TTFT   54.80 ms (prefill   9343 tok/s) | decode  2168.0 tok/s total,  135.5 tok/s per seq
+prompt  128  batch 1 | TTFT   13.43 ms (prefill   9532 tok/s) | decode   349.5 tok/s total,  349.5 tok/s per seq
+prompt  128  batch 4 | TTFT   14.31 ms (prefill   8946 tok/s) | decode  1076.6 tok/s total,  269.2 tok/s per seq
+prompt  128  batch 8 | TTFT   14.41 ms (prefill   8882 tok/s) | decode  1732.5 tok/s total,  216.6 tok/s per seq
+prompt  128  batch 16 | TTFT   15.08 ms (prefill   8490 tok/s) | decode  2728.9 tok/s total,  170.6 tok/s per seq
+prompt  512  batch 1 | TTFT   41.14 ms (prefill  12446 tok/s) | decode   327.2 tok/s total,  327.2 tok/s per seq
+prompt  512  batch 4 | TTFT   43.06 ms (prefill  11891 tok/s) | decode   990.6 tok/s total,  247.6 tok/s per seq
+prompt  512  batch 8 | TTFT   43.29 ms (prefill  11827 tok/s) | decode  1467.7 tok/s total,  183.5 tok/s per seq
+prompt  512  batch 16 | TTFT   44.46 ms (prefill  11516 tok/s) | decode  2192.5 tok/s total,  137.0 tok/s per seq

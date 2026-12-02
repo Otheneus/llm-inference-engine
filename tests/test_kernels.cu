@@ -253,7 +253,43 @@ static void bench_gemv() {
       }
 }
 
+// Prefill GEMM throughput (TFLOPS) at M = 512 on the model's shapes.
+static void bench_tc() {
+  struct Shape { const char* name; int N, K; };
+  Shape shapes[] = {{"qkv", 2560, 2048}, {"o", 2048, 2048}, {"gate_up", 11264, 2048}, {"down", 2048, 5632}};
+  const int M = 512;
+  cudaEvent_t a, b;
+  cudaEventCreate(&a);
+  cudaEventCreate(&b);
+  for (auto& sh : shapes) {
+    std::vector<float> w((size_t)sh.N * sh.K, 0.01f);
+    DevWeight W;
+    W.N = sh.N; W.K = sh.K; W.type = 0;
+    auto* pw = dev(f16v(w));
+    W.f16 = (const half*)pw;
+    half *x, *y;
+    cudaMalloc(&x, (size_t)M * sh.K * 2);
+    cudaMemset(x, 0, (size_t)M * sh.K * 2);
+    cudaMalloc(&y, (size_t)M * sh.N * 2);
+    for (int i = 0; i < 20; ++i) gemm(x, W, y, M, nullptr, 0);
+    cudaEventRecord(a);
+    for (int i = 0; i < 100; ++i) gemm(x, W, y, M, nullptr, 0);
+    cudaEventRecord(b);
+    cudaEventSynchronize(b);
+    float ms;
+    cudaEventElapsedTime(&ms, a, b);
+    ms /= 100;
+    printf("%-8s %dx%dx%d  %7.1f us  %5.1f TFLOPS\n", sh.name, M, sh.N, sh.K, ms * 1e3,
+           2.0 * M * sh.N * sh.K / (ms * 1e-3) / 1e12);
+    cudaFree(x); cudaFree(y); cudaFree(pw);
+  }
+}
+
 int main(int argc, char** argv) {
+  if (argc > 1 && std::string(argv[1]) == "--bench-tc") {
+    bench_tc();
+    return 0;
+  }
   if (argc > 1 && std::string(argv[1]) == "--bench") {
     bench_gemv();
     return 0;

@@ -209,7 +209,7 @@ void GpuModel::build_tiles(const int* slots, const int* pos, int T) {
   AttnTile* tc = (AttnTile*)(h_ints_ + 3 * Tm + Rm + 4 * Tm);
   n_tiles_ = n_tc_tiles_ = 0;
   max_kv_len_ = 0;
-  const bool use_tc = cfg_.head_dim == 64;
+  const bool use_tc = cfg_.head_dim == 64 || cfg_.head_dim == 128;
   for (int i = 0; i < T;) {
     int j = i + 1;
     while (j < T && slots[j] == slots[i] && pos[j] == pos[j - 1] + 1) ++j;
