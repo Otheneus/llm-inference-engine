@@ -61,7 +61,8 @@ void gemm(const half* X, const DevWeight& W, float* Y, int T, half* scratch, cud
 // Force a path (benchmarks / tests): 0 auto, 1 gemv, 2 tensor-core tiles, 3 skinny tensor cores.
 void set_gemm_path(int path);
 constexpr int kGemvMaxRows = 16;   // GEMV kernels handle up to this many rows
-constexpr int kGemvAutoRows = 8;   // auto path: GEMV up to here, then skinny MMA
+// auto path: GEMV up to gemv_auto_rows(type) rows, then the skinny mma.sync kernel
+int gemv_auto_rows(int wtype);
 constexpr int kSkinnyMaxRows = 16; // skinny tensor-core GEMM up to here (X needs >= 16 rows allocated)
 
 void dequant_to_f16(const DevWeight& W, half* out, cudaStream_t s);

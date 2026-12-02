@@ -482,128 +482,191 @@ void dequant_to_f16(const DevWeight& W, half* out, cudaStream_t s) {
 }
 
 // ---------------------------------------------------------------- skinny tensor-core GEMM (2..16 rows)
-// For small batches the plain GEMV redoes the dot product per row and gets
-// L1-bound, while 64x64 tiles leave most SMs idle. Here a block owns 16
-// weight rows, its 8 warps split K, and the (<= 16) tokens are the N side of
-// a 16x16x16 MMA: weights are read once, maths runs on tensor cores, and
-// N/16 blocks keep every SM streaming. int8 / q4 weights are dequantised by
-// each warp into a small shared tile first.
+// Batched decode: Y[T][N] = X[T][K] W^T with T <= 16. A block owns 16 weight
+// rows and its warps split K. Each warp runs mma.sync.m16n8k16 (weights =
+// A, 16 rows; tokens = B, 8 per n-tile) with fragments loaded straight from
+// global memory into registers: no shared-memory staging, no ldmatrix.
+//
+// The trick is a K permutation. Inside a 64-wide K chunk, lane (g, q)
+// (g = lane / 4, q = lane % 4) owns the 16 consecutive k at q * 16. The
+// m16n8k16 layout wants lane q to hold logical columns {2q, 2q+1, 2q+8,
+// 2q+9} of each 16-wide step; for step j we feed it physical k
+// q*16 + 4j + {0,1,2,3}. The dot product does not care about the order of k
+// as long as A (weights) and B (activations) use the same one, and now
+// every lane does contiguous 16-byte loads: 4 lanes cover 64 contiguous k
+// of a row, i.e. full 128-byte lines for fp16.
+//
+// int8 / q4 weights are turned into fp16 pairs in registers with the
+// "magic number" trick (0x64XX as half = 1024 + XX) and one HSUB2 / HFMA2,
+// exact for int8 and identical to the q4 dequantisation elsewhere.
 
-constexpr int kSkWarps = 4, kSkStep = 64;  // K per warp iteration
+constexpr int kSkWarps = 4, kSkStep = 64;
 
-template <int WQ, typename OutT>
+__device__ __forceinline__ void mma16816(float* c, const unsigned* a, unsigned b0, unsigned b1) {
+  asm volatile(
+      "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
+      "{%0,%1,%2,%3};\n"
+      : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+      : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+}
+
+__device__ __forceinline__ unsigned as_u32(half2 h) { return *reinterpret_cast<unsigned*>(&h); }
+__device__ __forceinline__ half2 as_h2(unsigned u) { return *reinterpret_cast<half2*>(&u); }
+
+// raw weight bytes of one row for one 64-chunk, per lane
+template <int WQ>
+struct SkRaw {
+  uint4 v[WQ == 0 ? 2 : 1];  // f16: 16 halves; int8: 16 bytes; q4: the 16 bytes of the group
+  half d;                    // q4 group scale
+};
+
+template <int WQ>
+__device__ __forceinline__ void sk_fetch(SkRaw<WQ>& r, const DevWeight& W, int n, int K, int k) {
+  if (WQ == 0) {
+    const half* p = W.f16 + (size_t)n * K + k;
+    r.v[0] = ld_stream(p);
+    r.v[1] = ld_stream(p + 8);
+  } else if (WQ == 1) {
+    r.v[0] = ld_stream(W.q8 + (size_t)n * K + k);
+  } else {
+    r.v[0] = ld_stream(W.q4 + (size_t)n * (K / 2) + (k / 32) * 16);
+    r.d = W.s4[(size_t)n * (K / 32) + k / 32];
+  }
+}
+
+// -> 8 half2 words (physical k pairs 0..15 of the lane's chunk)
+template <int WQ>
+__device__ __forceinline__ void sk_unpack(const SkRaw<WQ>& r, unsigned* w, bool hi_nibbles) {
+  if (WQ == 0) {
+    const unsigned* u = reinterpret_cast<const unsigned*>(r.v);
+#pragma unroll
+    for (int i = 0; i < 8; ++i) w[i] = u[i];
+  } else if (WQ == 1) {
+    const unsigned* u = reinterpret_cast<const unsigned*>(r.v);
+    const half2 bias = __floats2half2_rn(1152.f, 1152.f);  // 1024 + 128
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      unsigned x = u[i] ^ 0x80808080u;  // int8 -> uint8 (+128)
+      w[2 * i] = as_u32(__hsub2(as_h2(__byte_perm(x, 0x64646464u, 0x5140)), bias));
+      w[2 * i + 1] = as_u32(__hsub2(as_h2(__byte_perm(x, 0x64646464u, 0x7362)), bias));
+    }
+  } else {
+    const unsigned* u = reinterpret_cast<const unsigned*>(r.v);
+    const half2 d2 = __half2half2(r.d);
+    const half2 bias = __floats2half2_rn(1032.f, 1032.f);  // 1024 + 8
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      unsigned x = hi_nibbles ? (u[i] >> 4) & 0x0F0F0F0Fu : u[i] & 0x0F0F0F0Fu;
+      w[2 * i] = as_u32(__hmul2(__hsub2(as_h2(__byte_perm(x, 0x64646464u, 0x5140)), bias), d2));
+      w[2 * i + 1] = as_u32(__hmul2(__hsub2(as_h2(__byte_perm(x, 0x64646464u, 0x7362)), bias), d2));
+    }
+  }
+}
+
+template <int WQ, int NT, typename OutT>
 __global__ void __launch_bounds__(kSkWarps * 32) gemm_skinny(const half* __restrict__ X, DevWeight Wd,
                                                               OutT* __restrict__ Y, int N, int K, int T) {
-  constexpr int LDT = kSkStep + 8;
-  constexpr int NV = WQ == 0 ? 4 : WQ == 1 ? 2 : 1;  // 16-byte loads per lane per step
-  __shared__ __align__(32) half wt[kSkWarps][16 * LDT];
-  __shared__ __align__(32) float red[kSkWarps][16 * 16];
+  __shared__ float red[kSkWarps][16][17];
   const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+  const int g = lane >> 2, q = lane & 3;
   const int n0 = blockIdx.x * 16;
-  const int r = lane >> 1, hf = lane & 1;  // two lanes per weight row, 32 k each
-  const int n = n0 + r;
-  wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc;
-  wmma::fill_fragment(acc, 0.f);
-  half* tile = wt[warp];
-  half* dst = tile + r * LDT + hf * 32;
+  const bool hi = q & 1;  // q4: odd lanes take the high nibbles of the group
 
-  uint4 reg[NV];
-  float dsc = 0.f;
-  auto fetch = [&](int kb) {  // global -> registers (one step ahead)
-    const int k = kb + hf * 32;
-    if (WQ == 0) {
-      const half* p = Wd.f16 + (size_t)n * K + k;
+  float c[NT][4];
 #pragma unroll
-      for (int i = 0; i < NV; ++i) reg[i] = ld_stream(p + 8 * i);
-    } else if (WQ == 1) {
-      const int8_t* p = Wd.q8 + (size_t)n * K + k;
-      reg[0] = ld_stream(p);
-      reg[1] = ld_stream(p + 16);
-    } else {
-      reg[0] = ld_stream(Wd.q4 + (size_t)n * (K / 2) + (k / 32) * 16);
-      dsc = __half2float(Wd.s4[(size_t)n * (K / 32) + k / 32]);
-    }
-  };
-  auto stage = [&]() {  // registers -> fp16 tile in shared memory
-    if (WQ == 0) {
+  for (int t = 0; t < NT; ++t)
 #pragma unroll
-      for (int i = 0; i < NV; ++i) *reinterpret_cast<uint4*>(dst + 8 * i) = reg[i];
-    } else if (WQ == 1) {  // raw int8 (exact in fp16); row scale applied at the end
-      const int8_t* b0 = reinterpret_cast<const int8_t*>(&reg[0]);
-      const int8_t* b1 = reinterpret_cast<const int8_t*>(&reg[1]);
+    for (int i = 0; i < 4; ++i) c[t][i] = 0.f;
+
+  SkRaw<WQ> ra, rb, na, nb;  // rows g and g + 8, current and next chunk
+  uint4 x[NT][2], nx[NT][2];
+  auto fetch = [&](int kb, SkRaw<WQ>& a, SkRaw<WQ>& b, uint4 (&xx)[NT][2]) {
+    const int k = kb + q * 16;
+    sk_fetch<WQ>(a, Wd, n0 + g, K, k);
+    sk_fetch<WQ>(b, Wd, n0 + g + 8, K, k);
 #pragma unroll
-      for (int j = 0; j < 16; j += 2) {
-        *reinterpret_cast<half2*>(dst + j) = __floats2half2_rn(b0[j], b0[j + 1]);
-        *reinterpret_cast<half2*>(dst + 16 + j) = __floats2half2_rn(b1[j], b1[j + 1]);
-      }
-    } else {  // q4: the lane's 32 k are one group
-      const uint8_t* q = reinterpret_cast<const uint8_t*>(&reg[0]);
-#pragma unroll
-      for (int j = 0; j < 16; j += 2) {
-        *reinterpret_cast<half2*>(dst + j) = __floats2half2_rn(((q[j] & 15) - 8) * dsc, ((q[j + 1] & 15) - 8) * dsc);
-        *reinterpret_cast<half2*>(dst + 16 + j) =
-            __floats2half2_rn(((q[j] >> 4) - 8) * dsc, ((q[j + 1] >> 4) - 8) * dsc);
-      }
+    for (int t = 0; t < NT; ++t) {  // token rows >= T are don't-care columns
+      const uint4* p = reinterpret_cast<const uint4*>(X + (size_t)(t * 8 + g) * K + k);
+      xx[t][0] = __ldg(p);
+      xx[t][1] = __ldg(p + 1);
     }
   };
 
-  // B(k, t) = X[t][kb + k]; rows t >= T are don't-care columns. Both the
-  // weights and these activation fragments are fetched one step ahead.
-  wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::col_major> b[kSkStep / 16], bn[kSkStep / 16];
   int kb = warp * kSkStep;
-  if (kb < K) {
-    fetch(kb);
-#pragma unroll
-    for (int i = 0; i < kSkStep / 16; ++i) wmma::load_matrix_sync(b[i], X + kb + i * 16, K);
-  }
+  if (kb < K) fetch(kb, ra, rb, x);
   for (; kb < K; kb += kSkWarps * kSkStep) {
-    stage();
-    __syncwarp();
     const int nk = kb + kSkWarps * kSkStep;
-    if (nk < K) {
-      fetch(nk);
+    if (nk < K) fetch(nk, na, nb, nx);  // next chunk in flight during the MMAs
+    unsigned wa[8], wb[8];
+    sk_unpack<WQ>(ra, wa, hi);
+    sk_unpack<WQ>(rb, wb, hi);
 #pragma unroll
-      for (int i = 0; i < kSkStep / 16; ++i) wmma::load_matrix_sync(bn[i], X + nk + i * 16, K);
+    for (int j = 0; j < 4; ++j) {
+      unsigned a[4] = {wa[2 * j], wb[2 * j], wa[2 * j + 1], wb[2 * j + 1]};
+#pragma unroll
+      for (int t = 0; t < NT; ++t) {
+        const unsigned* xu = reinterpret_cast<const unsigned*>(x[t]);
+        mma16816(c[t], a, xu[2 * j], xu[2 * j + 1]);
+      }
     }
+    ra = na;
+    rb = nb;
 #pragma unroll
-    for (int i = 0; i < kSkStep / 16; ++i) {
-      wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::row_major> a;
-      wmma::load_matrix_sync(a, tile + i * 16, LDT);
-      wmma::mma_sync(acc, a, b[i], acc);
+    for (int t = 0; t < NT; ++t) {
+      x[t][0] = nx[t][0];
+      x[t][1] = nx[t][1];
     }
-#pragma unroll
-    for (int i = 0; i < kSkStep / 16; ++i) b[i] = bn[i];
-    __syncwarp();
   }
-  wmma::store_matrix_sync(red[warp], acc, 16, wmma::mem_row_major);
+  // C fragment: c0,c1 = (row g, token 2q+{0,1}), c2,c3 = (row g+8, same tokens)
+#pragma unroll
+  for (int t = 0; t < NT; ++t) {
+    red[warp][g][t * 8 + 2 * q] = c[t][0];
+    red[warp][g][t * 8 + 2 * q + 1] = c[t][1];
+    red[warp][g + 8][t * 8 + 2 * q] = c[t][2];
+    red[warp][g + 8][t * 8 + 2 * q + 1] = c[t][3];
+  }
   __syncthreads();
-  for (int e = threadIdx.x; e < 256; e += blockDim.x) {
-    int rr = e >> 4, t = e & 15;
+  for (int e = threadIdx.x; e < 16 * NT * 8; e += blockDim.x) {
+    int rr = e / (NT * 8), t = e % (NT * 8);
     if (t >= T) continue;
     float v = 0.f;
 #pragma unroll
-    for (int w = 0; w < kSkWarps; ++w) v += red[w][e];
+    for (int w = 0; w < kSkWarps; ++w) v += red[w][rr][t];
     if (WQ == 1) v *= Wd.s8[n0 + rr];
     Y[(size_t)t * N + n0 + rr] = from_float<OutT>(v);
   }
 }
 
+template <int WQ, typename OutT>
+static void gemm_skinny_t(const half* X, const DevWeight& W, OutT* Y, int T, cudaStream_t s) {
+  dim3 grid(W.N / 16);
+  if (T <= 8) gemm_skinny<WQ, 1, OutT><<<grid, kSkWarps * 32, 0, s>>>(X, W, Y, W.N, W.K, T);
+  else gemm_skinny<WQ, 2, OutT><<<grid, kSkWarps * 32, 0, s>>>(X, W, Y, W.N, W.K, T);
+}
+
 template <typename OutT>
 static void gemm_skinny_launch(const half* X, const DevWeight& W, OutT* Y, int T, cudaStream_t s) {
-  dim3 grid(W.N / 16);
-  if (W.type == 0) gemm_skinny<0, OutT><<<grid, kSkWarps * 32, 0, s>>>(X, W, Y, W.N, W.K, T);
-  else if (W.type == 1) gemm_skinny<1, OutT><<<grid, kSkWarps * 32, 0, s>>>(X, W, Y, W.N, W.K, T);
-  else gemm_skinny<2, OutT><<<grid, kSkWarps * 32, 0, s>>>(X, W, Y, W.N, W.K, T);
+  if (W.type == 0) gemm_skinny_t<0>(X, W, Y, T, s);
+  else if (W.type == 1) gemm_skinny_t<1>(X, W, Y, T, s);
+  else gemm_skinny_t<2>(X, W, Y, T, s);
 }
 
 static int g_gemm_path = 0;
+
+// Rows up to which the CUDA-core GEMV beats the mma.sync skinny kernel
+// (measured on an RTX 5060 Laptop: q4's dp4a GEMV wins up to 4 rows).
+int gemv_auto_rows(int wtype) {
+  static const char* env = getenv("LIE_GEMV_MAX_ROWS");
+  if (env) return atoi(env);
+  return wtype == 2 ? 4 : wtype == 1 ? 1 : 2;
+}
 void set_gemm_path(int p) { g_gemm_path = p; }
 
 template <typename OutT>
 static void gemm_impl(const half* X, const DevWeight& W, OutT* Y, int T, half* scratch, cudaStream_t s, ActQ aq) {
   // path: 1 = CUDA-core GEMV, 2 = tiled tensor cores, 3 = skinny tensor cores.
   // Auto: GEMV for very few rows, skinny MMA up to 16 rows, big tiles above.
-  static const int gemv_max = getenv("LIE_GEMV_MAX_ROWS") ? atoi(getenv("LIE_GEMV_MAX_ROWS")) : kGemvAutoRows;
+  const int gemv_max = gemv_auto_rows(W.type);
   if (g_gemm_path == 3 || (g_gemm_path == 0 && T > gemv_max && T <= kSkinnyMaxRows && W.N % 16 == 0 &&
                            W.K % kSkStep == 0)) {
     gemm_skinny_launch(X, W, Y, T, s);

@@ -12,7 +12,7 @@ gemm tc T=300 N=2560 K=2048 f16          rel err 3.24e-06 ok
 gemm skinny T=2 N=2560 K=2048 f16        rel err 7.37e-07 ok
 gemm skinny T=5 N=2560 K=2048 f16        rel err 7.98e-07 ok
 gemm skinny T=16 N=2560 K=2048 f16       rel err 8.08e-07 ok
-gemm skinny T=12 N=2048 K=5632 f16       rel err 1.68e-06 ok
+gemm skinny T=12 N=2048 K=5632 f16       rel err 1.84e-06 ok
 gemm tc T=77 N=1000 K=5632 f16           rel err 7.81e-06 ok
 gemm gemv T=1 N=2560 K=2048 int8         rel err 5.41e-03 ok
 gemm gemv T=3 N=2560 K=2048 int8         rel err 5.03e-03 ok
@@ -25,10 +25,10 @@ gemm tc T=17 N=2560 K=2048 int8          rel err 1.74e-04 ok
 gemm tc T=64 N=2560 K=2048 int8          rel err 2.13e-04 ok
 gemm tc T=100 N=2560 K=2048 int8         rel err 2.07e-04 ok
 gemm tc T=300 N=2560 K=2048 int8         rel err 2.21e-04 ok
-gemm skinny T=2 N=2560 K=2048 int8       rel err 6.08e-07 ok
-gemm skinny T=5 N=2560 K=2048 int8       rel err 4.59e-07 ok
-gemm skinny T=16 N=2560 K=2048 int8      rel err 6.66e-07 ok
-gemm skinny T=12 N=2048 K=5632 int8      rel err 1.42e-06 ok
+gemm skinny T=2 N=2560 K=2048 int8       rel err 6.84e-07 ok
+gemm skinny T=5 N=2560 K=2048 int8       rel err 5.74e-07 ok
+gemm skinny T=16 N=2560 K=2048 int8      rel err 5.45e-07 ok
+gemm skinny T=12 N=2048 K=5632 int8      rel err 1.34e-06 ok
 gemm tc T=77 N=1000 K=5632 int8          rel err 2.11e-04 ok
 gemm gemv T=1 N=2560 K=2048 q4           rel err 4.17e-03 ok
 gemm gemv T=3 N=2560 K=2048 q4           rel err 5.48e-03 ok

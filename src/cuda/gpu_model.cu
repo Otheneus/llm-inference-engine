@@ -308,7 +308,8 @@ void GpuModel::run(int T, int R, const DumpFn& dump) {
   // decode-sized batches on quantised weights: norms / SwiGLU also emit int8
   // activations so the GEMVs skip a separate quantise kernel
   kern::ActQ aq_d, aq_h;
-  if (aq_buf_ && T <= kern::kGemvAutoRows && R <= kern::kGemvAutoRows) {
+  const int gemv_rows = kern::gemv_auto_rows(layers_[0]->wqkv.d.type);
+  if (aq_buf_ && T <= gemv_rows && R <= gemv_rows) {
     int8_t* b = (int8_t*)aq_buf_;
     aq_d.q = aq_h.q = b;
     aq_d.s = aq_h.s = (float2*)(b + (size_t)kern::kGemvMaxRows * std::max(D, H));

@@ -16,16 +16,17 @@ Model used for all numbers: [TinyLlama-1.1B-Chat-v1.0](https://huggingface.co/Ti
 
 | | f16 | int8 | q4 |
 |---|---:|---:|---:|
-| Decode, 1 sequence (tok/s) | **134** | **237** | **344** |
-| vs PyTorch eager fp16 (39 tok/s) | 3.4x | 6.1x | 8.8x |
-| vs llama.cpp, same format (f16 / q8_0 / q4_0) | 102 % | 110 % | 105 % |
-| Decode, 16 sequences batched (tok/s total) | 1340 | 1745 | 1884 |
-| Time to first token, 512-token prompt | 56.7 ms | 55.5 ms | 51.9 ms |
+| Decode, 1 sequence (tok/s) | **141** | **245** | **346** |
+| vs PyTorch eager fp16 (35 tok/s) | 4.1x | 7.1x | 10x |
+| vs llama.cpp, same format (f16 / q8_0 / q4_0) | 107 % | 113 % | 105 % |
+| Decode, 16 sequences batched (tok/s total) | 1605 | 2316 | 2679 |
+| vs llama.cpp at batch 16 | 100 % | 97 % | 92 % |
+| Time to first token, 512-token prompt | 56.8 ms | 55.3 ms | 52.1 ms |
 | Weights in VRAM | 2200 MB | 1168 MB | 742 MB |
 | Perplexity, wikitext-2 (fp16 = 8.6571) | 8.6571 | 8.6597 (+0.03 %) | 8.9812 (+3.7 %) |
 
-Single-sequence decode matches or beats llama.cpp; prefill reaches 70–80 % of llama.cpp (the GEMMs
-are on par with cuBLAS, see below) and batch 8–16 decode 65–88 %. Details and the honest
+Decode matches or beats llama.cpp from 1 to 8 sequences and reaches 92–100 % at 16; prefill
+reaches 70–80 % of llama.cpp (the GEMMs are on par with cuBLAS, see below). Details and the honest
 gaps are in [Performance](#performance).
 
 ## What is inside
@@ -53,8 +54,8 @@ gaps are in [Performance](#performance).
 | safetensors loader | `src/safetensors.cpp` | mmap, header JSON parsed by a 200-line JSON parser (`src/json.cpp`), bf16/f16/f32 |
 | Tokenizer | `src/tokenizer.cpp` | reads HF `tokenizer.json`; rank-ordered BPE with a heap (O(n log n), whole documents), byte fallback, special-token splitting, Metaspace "first" rule like HF / sentencepiece |
 | CPU reference | `src/cpu_model.cpp` | fp32, OpenMP; the readable version of the maths, used as ground truth |
-| GEMM, few rows (decode) | `kernels.cu: gemv_*` | one warp per output row, each weight read once for up to 8 sequences; 330–340 GB/s on the big fp16 matrices |
-| GEMM, 9–16 rows | `kernels.cu: gemm_skinny` | 16 weight rows per block, K split across warps, tokens as the MMA N side; int8 / q4 dequantised per warp into shared memory |
+| GEMM, 1–4 rows | `kernels.cu: gemv_*` | one warp per output row, each weight read once for all sequences; 330–340 GB/s on the big fp16 matrices |
+| GEMM, 2–16 rows (batched decode) | `kernels.cu: gemm_skinny` | raw `mma.sync` m16n8k16: 16 weight rows per block, K split over warps, tokens as the MMA N side; a K permutation lets every lane load fragments straight from global memory with 16-byte loads; int8 / q4 dequantised in registers with the 0x6400 magic-number trick |
 | GEMM, many rows (prefill) | `kernels.cu: gemm_tc` | WMMA tensor cores, 128x128x32 tiles, `cp.async` double buffering; int8 / q4 weights are dequantised while being copied into shared memory |
 | Quantised GEMV | `kernels.cu: gemv_int8 / gemv_q4` | activations quantised to int8 per 32 values (fused into RMSNorm and SiLU kernels), dot products with `__dp4a` |
 | RMSNorm | `add_rmsnorm_kernel` | residual add + norm + fp16 cast (+ int8 activation quant) in one pass |
@@ -98,10 +99,10 @@ with SDPA attention and a KV cache. llama.cpp = commit `ee46715`, CUDA build, `l
 
 | Engine | Weights | Weights in VRAM | TTFT (512 tok) | Prefill tok/s | Decode tok/s | Perplexity |
 |---|---|---:|---:|---:|---:|---:|
-| PyTorch eager (HF) | fp16 | 2200 MB | 48.6 ms | 10532 | 39.0 | 8.6573 |
-| **lie** | f16 | 2200 MB | 56.7 ms | 9029 | **134.0** | 8.6571 |
-| **lie** | int8 | 1168 MB | 55.5 ms | 9225 | **237.4** | 8.6597 |
-| **lie** | q4 | 742 MB | 51.9 ms | 9862 | **343.6** | 8.9812 |
+| PyTorch eager (HF) | fp16 | 2200 MB | 48.0 ms | 10673 | 34.6 | 8.6573 |
+| **lie** | f16 | 2200 MB | 56.8 ms | 9020 | **141.1** | 8.6571 |
+| **lie** | int8 | 1168 MB | 55.3 ms | 9258 | **245.4** | 8.6597 |
+| **lie** | q4 | 742 MB | 52.1 ms | 9835 | **346.1** | 8.9812 |
 | llama.cpp | f16 | 2200 MB | 41.0 ms | 12499 | 131.6 | 8.6613 |
 | llama.cpp | q8_0 | 1169 MB | 39.1 ms | 13095 | 216.7 | 8.6640 |
 | llama.cpp | q4_0 | 636 MB | 40.4 ms | 12679 | 328.3 | 8.9997 |
@@ -109,11 +110,11 @@ with SDPA attention and a KV cache. llama.cpp = commit `ee46715`, CUDA build, `l
 Decode = after a 128-token prompt (llama.cpp `tg128` starts from an empty context). Perplexity:
 wikitext-2 test, 512-token chunks, second half of each chunk scored, identical method in all three.
 
-- **Decode is memory bound.** The f16 model streams 2.07 GB of weights per token; 134 tok/s is
-  ~280 GB/s, about 73 % of the card's ~380 GB/s. The GEMV kernel alone reaches 330–340 GB/s on the
+- **Decode is memory bound.** The f16 model streams 2.07 GB of weights per token; 141 tok/s is
+  ~290 GB/s, about 77 % of the card's ~380 GB/s. The GEMV kernel alone reaches 330–340 GB/s on the
   large matrices; the rest is ~230 small kernels per token (CUDA graphs remove the launch cost, not
   the per-kernel ramp-up and tail).
-- **PyTorch eager is CPU bound** at small batch: ~39 tok/s whatever the weight size, because each
+- **PyTorch eager is CPU bound** at small batch: ~35 tok/s whatever the weight size, because each
   token is hundreds of Python-dispatched kernels. The engine replays one CUDA graph per step.
 - **Quantisation**: int8 per-row loses 0.03 % perplexity for 1.8x speed, q4 (Q4_0 format) 3.7 %
   for 2.6x — the same trade-off as llama.cpp's q8_0 / q4_0 (+0.03 % / +3.9 %). The lm_head stays
@@ -127,19 +128,28 @@ wikitext-2 test, 512-token chunks, second half of each chunk scored, identical m
 
 | Engine | Weights | batch 1 | batch 4 | batch 8 | batch 16 |
 |---|---|---:|---:|---:|---:|
-| PyTorch eager | fp16 | 39 | 148 | 228 | 586 |
-| lie | f16 | 134 | 513 | 707 | 1340 |
-| lie | int8 | 237 | 796 | 1071 | 1745 |
-| lie | q4 | 344 | 1084 | 1235 | 1884 |
+| PyTorch eager | fp16 | 35 | 139 | 296 | 541 |
+| lie | f16 | 141 | 513 | **950** | **1605** |
+| lie | int8 | 245 | **846** | **1457** | 2316 |
+| lie | q4 | 346 | **1060** | **1641** | 2679 |
 | llama.cpp | f16 | 131 | 466 | 899 | 1604 |
 | llama.cpp | q8_0 | 224 | 752 | 1425 | 2386 |
 | llama.cpp | q4_0 | 330 | 994 | 1401 | 2911 |
 
-Up to 8 sequences the CUDA-core GEMV reads each weight once for all of them (batch 4 is ahead of
-llama.cpp). From 9 to 16 rows a "skinny" tensor-core kernel takes over (16 weight rows per block,
-K split across warps, tokens as the MMA N dimension). It is where the engine is furthest behind:
-llama.cpp's MMQ kernels (int8 `mma.sync` on quantised activations, `ldmatrix`, deep `cp.async`
-pipelines) reach ~1.5x more at batch 16.
+Batched decode is still memory bound, so the goal is to read every weight once per step no matter
+how many sequences there are, without letting the arithmetic become the bottleneck:
+
+- **1–4 rows (q4), 1–2 rows (f16), 1 row (int8)**: CUDA-core GEMV, one warp per weight row.
+- **More rows**: `gemm_skinny`, written with raw `mma.sync.m16n8k16` PTX. Weights are the 16-row A
+  operand, the sequences are the 8- or 16-wide N side. Normally A fragments need `ldmatrix` from
+  shared memory; here K is permuted inside each 64-wide chunk so that the fragment a lane needs is 16
+  contiguous k of one row — a plain 16-byte global load. A and B use the same permutation, so the
+  dot product is unchanged. No shared-memory staging, next chunk prefetched into registers, int8 / q4
+  turned into fp16 pairs with `PRMT` + one `HSUB2`/`HFMA2`.
+
+The first version of this kernel (WMMA, weights staged through shared memory) reached about half the
+DRAM bandwidth: batch 16 went from 1340 / 1745 / 1884 tok/s to 1605 / 2316 / 2679 (f16 / int8 / q4)
+with the rewrite, and batch 8 from 707 / 1071 / 1235 to 950 / 1457 / 1641.
 
 ### HTTP server under load
 
@@ -148,10 +158,10 @@ loop with streaming on (temperature 0.7, 128 new tokens).
 
 | Concurrent clients | Total tok/s | tok/s per request | TTFT p50 | TTFT p95 |
 |---:|---:|---:|---:|---:|
-| 1 | 294 | 300 | 11.9 ms | 12.7 ms |
-| 4 | 800 | 209 | 29.0 ms | 33.5 ms |
-| 8 | 962 | 124 | 34.5 ms | 44.5 ms |
-| 16 | 1604 | 105 | 46.4 ms | 67.1 ms |
+| 1 | 292 | 298 | 11.7 ms | 12.7 ms |
+| 4 | 831 | 216 | 29.8 ms | 31.2 ms |
+| 8 | 1222 | 160 | 43.3 ms | 52.6 ms |
+| 16 | 2145 | 144 | 53.6 ms | 90.3 ms |
 
 New requests join the running batch every step; their prompts are prefilled in chunks of at most
 256 tokens packed into the same forward pass as the decoding sequences, so a long prompt does not
@@ -164,14 +174,14 @@ event overhead). Share of GPU time over a 512-token prefill + 128 decode steps:
 
 | Kernel group | f16 | q4 |
 |---|---:|---:|
-| GEMM gate+up (2 x 5632 x 2048) | 40.6 % | 26.2 % |
-| GEMM down (2048 x 5632) | 20.7 % | 14.9 % |
-| GEMM qkv (2560 x 2048) | 10.7 % | 14.1 % |
-| GEMM o (2048 x 2048) | 8.4 % | 12.5 % |
-| attention (prefill tensor-core + decode split-KV) | 6.7 % | 9.8 % |
+| GEMM gate+up (2 x 5632 x 2048) | 40.6 % | 26.8 % |
+| GEMM down (2048 x 5632) | 20.7 % | 15.1 % |
+| GEMM qkv (2560 x 2048) | 10.7 % | 12.6 % |
+| GEMM o (2048 x 2048) | 8.4 % | 12.0 % |
+| attention (prefill tensor-core + decode split-KV) | 6.7 % | 10.0 % |
 | lm_head (32000 x 2048) | 4.7 % | 5.1 % |
-| RMSNorm (+ residual add, + int8 activation quant) | 4.7 % | 11.0 % |
-| RoPE + KV write, SiLU·mul, embedding | 3.4 % | 6.3 % |
+| RMSNorm (+ residual add, + int8 activation quant) | 4.7 % | 11.6 % |
+| RoPE + KV write, SiLU·mul, embedding | 3.4 % | 6.7 % |
 
 With q4 the weight GEMMs shrink 2.6x, so the small fused kernels (norm, RoPE, SiLU) become a
 visible share: the next speed-up is fusing them into the GEMV prologue/epilogue.
