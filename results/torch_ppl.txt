@@ -1,0 +1,1 @@
+torch-float16 ppl 8.6573 (649 chunks x 512, 332754 tokens, 38.9 s)

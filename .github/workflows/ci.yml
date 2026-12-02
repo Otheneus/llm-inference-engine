@@ -1,0 +1,30 @@
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: build (CPU reference only)
+        run: |
+          cmake -S . -B build -DLIE_CUDA=OFF -DLIE_NATIVE=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+      - name: unit tests
+        run: ctest --test-dir build --output-on-failure
+
+  cuda-compile:
+    # no GPU on hosted runners: make sure every CUDA target still compiles
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.8.1-devel-ubuntu24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        run: apt-get update -qq && apt-get install -y -qq cmake g++ >/dev/null
+      - name: build
+        run: |
+          cmake -S . -B build -DLIE_NATIVE=OFF -DCMAKE_CUDA_ARCHITECTURES="86;120" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j

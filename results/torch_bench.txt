@@ -1,0 +1,8 @@
+prompt  128  batch 1 | prefill   28.73 ms (  4456 tok/s) | decode    39.0 tok/s total,   39.0 per seq | peak alloc 2228 MB
+prompt  128  batch 4 | prefill   48.17 ms ( 10629 tok/s) | decode   147.6 tok/s total,   36.9 per seq | peak alloc 2281 MB
+prompt  128  batch 8 | prefill   94.32 ms ( 10856 tok/s) | decode   228.4 tok/s total,   28.6 per seq | peak alloc 2350 MB
+prompt  128  batch 16 | prefill  196.76 ms ( 10408 tok/s) | decode   585.6 tok/s total,   36.6 per seq | peak alloc 2491 MB
+prompt  512  batch 1 | prefill   48.62 ms ( 10532 tok/s) | decode    37.2 tok/s total,   37.2 per seq | peak alloc 2351 MB
+prompt  512  batch 4 | prefill  199.12 ms ( 10285 tok/s) | decode   136.3 tok/s total,   34.1 per seq | peak alloc 2459 MB
+prompt  512  batch 8 | prefill  424.53 ms (  9648 tok/s) | decode   292.0 tok/s total,   36.5 per seq | peak alloc 2700 MB
+prompt  512  batch 16 | prefill  896.35 ms (  9139 tok/s) | decode   593.6 tok/s total,   37.1 per seq | peak alloc 3188 MB

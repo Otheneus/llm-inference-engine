@@ -1,0 +1,59 @@
+gemm gemv T=1 N=2560 K=2048 f16          rel err 4.01e-07 ok
+gemm gemv T=3 N=2560 K=2048 f16          rel err 3.54e-07 ok
+gemm gemv T=8 N=2560 K=2048 f16          rel err 3.77e-07 ok
+gemm gemv T=11 N=2560 K=2048 f16         rel err 3.38e-07 ok
+gemm gemv T=16 N=2560 K=2048 f16         rel err 3.73e-07 ok
+gemm gemv T=5 N=2048 K=5632 f16          rel err 6.17e-07 ok
+gemm tc T=9 N=2560 K=2048 f16            rel err 2.76e-06 ok
+gemm tc T=17 N=2560 K=2048 f16           rel err 2.71e-06 ok
+gemm tc T=64 N=2560 K=2048 f16           rel err 3.10e-06 ok
+gemm tc T=100 N=2560 K=2048 f16          rel err 2.85e-06 ok
+gemm tc T=300 N=2560 K=2048 f16          rel err 3.24e-06 ok
+gemm skinny T=2 N=2560 K=2048 f16        rel err 7.37e-07 ok
+gemm skinny T=5 N=2560 K=2048 f16        rel err 7.98e-07 ok
+gemm skinny T=16 N=2560 K=2048 f16       rel err 8.08e-07 ok
+gemm skinny T=12 N=2048 K=5632 f16       rel err 1.68e-06 ok
+gemm tc T=77 N=1000 K=5632 f16           rel err 7.81e-06 ok
+gemm gemv T=1 N=2560 K=2048 int8         rel err 5.41e-03 ok
+gemm gemv T=3 N=2560 K=2048 int8         rel err 5.03e-03 ok
+gemm gemv T=8 N=2560 K=2048 int8         rel err 5.09e-03 ok
+gemm gemv T=11 N=2560 K=2048 int8        rel err 5.36e-03 ok
+gemm gemv T=16 N=2560 K=2048 int8        rel err 4.98e-03 ok
+gemm gemv T=5 N=2048 K=5632 int8         rel err 5.21e-03 ok
+gemm tc T=9 N=2560 K=2048 int8           rel err 1.98e-04 ok
+gemm tc T=17 N=2560 K=2048 int8          rel err 1.74e-04 ok
+gemm tc T=64 N=2560 K=2048 int8          rel err 2.13e-04 ok
+gemm tc T=100 N=2560 K=2048 int8         rel err 2.07e-04 ok
+gemm tc T=300 N=2560 K=2048 int8         rel err 2.21e-04 ok
+gemm skinny T=2 N=2560 K=2048 int8       rel err 6.08e-07 ok
+gemm skinny T=5 N=2560 K=2048 int8       rel err 4.59e-07 ok
+gemm skinny T=16 N=2560 K=2048 int8      rel err 6.66e-07 ok
+gemm skinny T=12 N=2048 K=5632 int8      rel err 1.42e-06 ok
+gemm tc T=77 N=1000 K=5632 int8          rel err 2.11e-04 ok
+gemm gemv T=1 N=2560 K=2048 q4           rel err 4.17e-03 ok
+gemm gemv T=3 N=2560 K=2048 q4           rel err 5.48e-03 ok
+gemm gemv T=8 N=2560 K=2048 q4           rel err 5.76e-03 ok
+gemm gemv T=11 N=2560 K=2048 q4          rel err 5.32e-03 ok
+gemm gemv T=16 N=2560 K=2048 q4          rel err 5.64e-03 ok
+gemm gemv T=5 N=2048 K=5632 q4           rel err 4.84e-03 ok
+gemm tc T=9 N=2560 K=2048 q4             rel err 1.83e-04 ok
+gemm tc T=17 N=2560 K=2048 q4            rel err 1.64e-04 ok
+gemm tc T=64 N=2560 K=2048 q4            rel err 1.79e-04 ok
+gemm tc T=100 N=2560 K=2048 q4           rel err 1.54e-04 ok
+gemm tc T=300 N=2560 K=2048 q4           rel err 1.74e-04 ok
+gemm skinny T=2 N=2560 K=2048 q4         rel err 1.74e-04 ok
+gemm skinny T=5 N=2560 K=2048 q4         rel err 1.98e-04 ok
+gemm skinny T=16 N=2560 K=2048 q4        rel err 1.78e-04 ok
+gemm skinny T=12 N=2048 K=5632 q4        rel err 1.79e-04 ok
+gemm tc T=77 N=1000 K=5632 q4            rel err 1.81e-04 ok
+attention seqs=1 prefill=1 splits=1      rel err 0.00e+00 ok
+attention seqs=1 prefill=37 splits=1     rel err 3.08e-04 ok
+attention seqs=3 prefill=100 splits=1    rel err 2.42e-04 ok
+attention seqs=4 ctx=200 splits=1        rel err 3.49e-04 ok
+attention seqs=4 ctx=200 splits=8        rel err 3.49e-04 ok
+attention seqs=1 ctx=250 splits=16       rel err 2.00e-04 ok
+attention-tc seqs=1 prefill=16 splits=1  rel err 3.41e-04 ok
+attention-tc seqs=1 prefill=64 splits=1  rel err 3.11e-04 ok
+attention-tc seqs=2 prefill=200 splits=1 rel err 3.41e-04 ok
+attention-tc seqs=1 prefill=256 splits=1 rel err 3.77e-04 ok
+all kernel tests passed

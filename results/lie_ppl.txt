@@ -1,0 +1,3 @@
+f16   ppl 8.6571  (649 chunks x 512 ctx, 165495 scored tokens, 80.0 s, 4151 tok/s prefill)
+int8  ppl 8.6597  (649 chunks x 512 ctx, 165495 scored tokens, 79.6 s, 4173 tok/s prefill)
+q4    ppl 8.9812  (649 chunks x 512 ctx, 165495 scored tokens, 78.8 s, 4216 tok/s prefill)

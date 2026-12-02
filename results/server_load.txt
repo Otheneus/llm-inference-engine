@@ -1,0 +1,5 @@
+clients  reqs  tokens  tok/s total  tok/s per req  TTFT p50  TTFT p95
+      1    48    6144        293.8          300.1    11.9ms    12.7ms
+      4    48    6111        800.4          208.7    29.0ms    33.5ms
+      8    48    6130        962.1          124.0    34.5ms    44.5ms
+     16    48    6067       1603.9          105.2    46.4ms    67.1ms

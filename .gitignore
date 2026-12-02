@@ -1,0 +1,8 @@
+build/
+*.gguf
+*.safetensors
+dump*/
+data/
+__pycache__/
+.venv/
+*.log

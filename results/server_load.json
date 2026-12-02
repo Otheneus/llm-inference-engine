@@ -1,0 +1,42 @@
+[
+ {
+  "clients": 1,
+  "requests": 48,
+  "tokens": 6144,
+  "wall_s": 20.91031188899069,
+  "throughput_tok_s": 293.82632036372564,
+  "ttft_p50_ms": 11.902070997166447,
+  "ttft_p95_ms": 12.70906200807076,
+  "per_request_tok_s": 300.13054166666666
+ },
+ {
+  "clients": 4,
+  "requests": 48,
+  "tokens": 6111,
+  "wall_s": 7.634576993004885,
+  "throughput_tok_s": 800.4372744684023,
+  "ttft_p50_ms": 29.013689010753296,
+  "ttft_p95_ms": 33.47299298911821,
+  "per_request_tok_s": 208.68877083333334
+ },
+ {
+  "clients": 8,
+  "requests": 48,
+  "tokens": 6130,
+  "wall_s": 6.37172401099815,
+  "throughput_tok_s": 962.0630129960253,
+  "ttft_p50_ms": 34.467047997168265,
+  "ttft_p95_ms": 44.482857003458776,
+  "per_request_tok_s": 124.01077083333334
+ },
+ {
+  "clients": 16,
+  "requests": 48,
+  "tokens": 6067,
+  "wall_s": 3.7825697160005802,
+  "throughput_tok_s": 1603.9360687355193,
+  "ttft_p50_ms": 46.382171000004746,
+  "ttft_p95_ms": 67.05925200367346,
+  "per_request_tok_s": 105.20970833333334
+ }
+]
